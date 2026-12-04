@@ -19,7 +19,7 @@ Funciona sin Internet: todos los datos se quedan en el celular.
 - **Rutina del día**: los ejercicios que tocan hoy, con sus series y repeticiones objetivo.
 - **Descanso cronometrado** de 1:30 que suena y vibra aunque la pantalla esté apagada.
 - **Registro por serie**: repeticiones, repeticiones en reserva (RIR) y peso usado.
-- **Gimnasio, máquina y foto de la máquina**, para recordar dónde y con qué se hizo cada ejercicio.
+- **Gimnasio, máquina, ajustes de la máquina y foto**: dónde se entrenó, con qué máquina y cómo se ajusta (nivel del asiento, del rodillo, del respaldo…), para dejarla igual cada semana.
 
 ### Planear
 - **Calendario** con el avance de cada día.
