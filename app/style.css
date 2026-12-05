@@ -203,3 +203,4 @@ main{padding-top:calc(20px + env(safe-area-inset-top))}
 #bottom{padding-bottom:env(safe-area-inset-bottom)}
 #toast{top:calc(16px + env(safe-area-inset-top))}
 dialog{padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+.seg.three{grid-template-columns:repeat(3,1fr)}
