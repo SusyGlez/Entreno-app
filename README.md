@@ -2,7 +2,7 @@
 
 **App Android para llevar el registro del gimnasio**, hecha a la medida para que mi hermano siguiera su plan de entrenamiento día a día.
 
-Funciona sin Internet: todos los datos se quedan en el celular.
+Funciona sin Internet: todos los datos se quedan en el celular. Está en **español e inglés** (*Spanish and English*).
 
 > El código está en un repositorio privado. Las capturas usan datos de ejemplo.
 
