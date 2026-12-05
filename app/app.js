@@ -1136,9 +1136,10 @@ function viewSettings() {
     ${langPicker()}
     ${native ? backupSettings() : webBackupSettings()}`;
 }
+// Mientras no se elija, la app usa el idioma del celular; aquí se ve marcado el que está en uso.
 function langPicker() {
-  const opt = (v, label) => `<button data-a="setLang" data-n="${v}" aria-pressed="${(state.lang || 'auto') === v}">${label}</button>`;
-  return `<div class="seg three" role="group" aria-label="${T('Idioma', 'Language')}">${opt('auto', T('Del celular', 'Phone’s'))}${opt('es', 'Español')}${opt('en', 'English')}</div>`;
+  const opt = (v, label) => `<button data-a="setLang" data-n="${v}" aria-pressed="${LANG === v}">${label}</button>`;
+  return `<div class="seg" role="group" aria-label="${T('Idioma', 'Language')}">${opt('es', 'Español')}${opt('en', 'English')}</div>`;
 }
 // Versión web (iPhone): sin copia automática; el respaldo se comparte o se descarga como archivo.
 function webBackupSettings() {
@@ -1232,7 +1233,7 @@ function preview() {
 }
 let firstWeek = 1;
 function welcome() {
-  openSheet(`${langPicker()}<h2 style="margin-top:18px">${T('¿En qué semana del plan vas?', 'Which week of your plan are you on?')}</h2>
+  openSheet(`<h2>${T('¿En qué semana del plan vas?', 'Which week of your plan are you on?')}</h2>
     <p class="muted" style="margin:8px 0 18px">${T('La app cambiará el número cada lunes. Puedes corregirlo en Ajustes.', 'The app will update the number every Monday. You can change it in Settings.')}</p>
     ${stepper('firstWeek', firstWeek, T('semana', 'week'))}
     <div class="actions"><button class="btn main" data-a="begin">${T('Empezar', 'Start')}</button></div>`);
@@ -1392,7 +1393,6 @@ const actions = {
   setLang(d) {
     state.lang = d.n; applyLang(d.n); save(); restMode = ''; // Vuelve a dibujar la barra del descanso en el idioma nuevo.
     if (native && native.setLanguage) native.setLanguage(LANG);
-    if (!state.onboarded) welcome();
     draw();
   },
   begin() {
