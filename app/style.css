@@ -143,6 +143,12 @@ select{width:100%;min-height:48px;border:1px solid var(--line);border-radius:12p
 .chart .hit{fill:transparent;cursor:pointer}
 .chart-sel{margin-top:4px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.weight{display:grid;grid-template-columns:1fr 104px;gap:10px}
+.btn:disabled{opacity:.4}
+.rirlist{list-style:none;padding:0;margin:12px 0;display:grid;gap:8px}
+.rirlist li{display:flex;align-items:center;gap:6px}
+.rirlist .badge{min-width:30px;text-align:center}
 input[type=date]{color-scheme:dark}
 
 /* Cambios de día */

@@ -58,12 +58,34 @@ function parseTarget(text) {
 }
 const range = t => t.min === t.max ? `${t.min}` : `${t.min}–${t.max}`;
 const rirText = r => r === 5 ? '5+' : `${r}`;
+// "5x8a10" se muestra "5x8–10" en los dos idiomas.
+const targetText = t => String(t || '').replace(/(\d)\s*(?:a|-|–)\s*(\d)/gi, '$1–$2');
+// Separa el objetivo en series, repeticiones y máximo. Si las series no son todas iguales, complex = true.
+function splitTarget(text) {
+  const t = parseTarget(text);
+  if (!t) return { sets: '', min: '', max: '', complex: false };
+  return { sets: t.length, min: t[0].min, max: t[0].max > t[0].min ? t[0].max : '', complex: t.some(s => s.min !== t[0].min || s.max !== t[0].max) };
+}
+// Separa el peso del plan en número y unidad: "25 lbs" → { num: '25', unit: 'lbs', simple: true }.
+function splitWeight(w) {
+  const m = String(w || '').trim().match(/^(\d+(?:[.,]\d+)?)\s*(kg|kgs|kilos?|lb|lbs|libras?)?$/i);
+  if (m) return { num: m[1].replace(',', '.'), unit: m[2] ? (/^l/i.test(m[2]) ? 'lbs' : 'kg') : defaultUnit(), simple: true };
+  const x = weightOf(w);
+  if (!x) return { num: '', unit: defaultUnit(), simple: !String(w || '').trim() };
+  return x.lb !== null ? { num: String(x.lb), unit: 'lbs', simple: false } : { num: String(x.kg), unit: 'kg', simple: false };
+}
+const defaultUnit = () => state.plan.some(d => d.ex.some(x => /\d\s*(lb|libra)/i.test(x.weight))) ? 'lbs' : 'kg';
+// Un día está terminado cuando se hicieron todas las series y, si se usa RIR, todas lo tienen.
+function finished(k) {
+  const list = entries(k), p = progress(k);
+  return p.total > 0 && p.done === p.total && (!state.useRir || list.every(e => e.sets.every(s => !s || s.rir !== null)));
+}
 
 // ---------- Datos ----------
 function seed() {
   return {
     v: 1, onboarded: false, weekNum: 1, weekAnchor: mondayOf(today()),
-    lang: 'auto', rest: 90, sound: true, vibrate: true, timer: null, sessions: {}, lastShare: 0, shareSnooze: 0, docs: [], body: [], moves: {}, gyms: {}, photos: {},
+    lang: 'auto', useRir: true, rest: 90, sound: true, vibrate: true, timer: null, sessions: {}, lastShare: 0, shareSnooze: 0, docs: [], body: [], moves: {}, gyms: {}, photos: {},
     plan: DAYS.map(() => ({ name: '', ex: [] })),
   };
 }
@@ -109,6 +131,7 @@ function normalize(d) {
     weekNum: int(d.weekNum, 1, 999, 1),
     weekAnchor: isDate(d.weekAnchor) ? mondayOf(d.weekAnchor) : mondayOf(today()),
     lang: ['es', 'en'].includes(d.lang) ? d.lang : 'auto',
+    useRir: d.useRir !== false,
     rest: int(d.rest, 15, 600, 90), sound: d.sound !== false, vibrate: d.vibrate !== false,
     lastShare: Number.isFinite(d.lastShare) ? d.lastShare : 0, shareSnooze: Number.isFinite(d.shareSnooze) ? d.shareSnooze : 0,
     timer: t && Number.isFinite(t.end) && Number.isFinite(t.total)
@@ -484,7 +507,7 @@ function viewDay() {
   if (!future) h += gymField(k);
   if (future) h += `<p class="muted" style="margin-bottom:14px">${T('Podrás registrar este entrenamiento cuando llegue el día.', 'You can log this workout when the day comes.')}</p>`;
   if (p.done === p.total) {
-    const missing = list.reduce((n, e) => n + e.sets.filter(s => s && s.rir === null).length, 0);
+    const missing = state.useRir ? list.reduce((n, e) => n + e.sets.filter(s => s && s.rir === null).length, 0) : 0;
     h += `<div class="card pad complete"><h2>${T('Entrenamiento completo', 'Workout complete')}</h2><p class="muted small">${missing
       ? T(`Falta anotar el RIR en ${plural(missing, 'serie', 'series')}.`, `RIR missing on ${plural(missing, 'set', 'sets')}.`) : T('Todo quedó registrado.', 'Everything is logged.')}</p>
       <button class="btn full" style="margin-top:12px" data-a="summary" data-k="${k}">${T('Ver resumen', 'See summary')}</button></div>`;
@@ -594,7 +617,7 @@ function setMachine(k, id, field, value) {
 function exCard(e, k, open, future, list) {
   const n = doneCount(e), targets = parseTarget(e.target);
   let h = `<section class="card"><button class="exhead" data-a="openEx" data-id="${esc(e.id)}" aria-expanded="${open}">
-    <div class="grow"><h2>${esc(e.name)}</h2><p class="small muted">${esc([e.target, e.weight, e.machine].filter(Boolean).join(' · '))}</p></div>
+    <div class="grow"><h2>${esc(e.name)}</h2><p class="small muted">${esc([targetText(e.target), e.weight, e.machine].filter(Boolean).join(' · '))}</p></div>
     <span class="count num ${n === e.sets.length ? 'full' : ''}">${n}/${e.sets.length}</span></button>`;
   if (!open) return h + '</section>';
   const last = lastResult(e, k), active = e.sets.indexOf(null);
@@ -611,16 +634,17 @@ function exCard(e, k, open, future, list) {
         ${i === active && !future ? `<button class="btn main full" data-a="setDone" ${arg}>${T('Terminé la serie', 'Set done')}</button>` : ''}</div>`;
       return;
     }
-    const isOpen = s.rir === null || ui.openSet === `${e.id}:${i}`;
+    const isOpen = (state.useRir && s.rir === null) || ui.openSet === `${e.id}:${i}`;
     h += `<div class="set"><button class="line" data-a="openSet" ${arg} aria-expanded="${isOpen}">
       <span class="grow">${T('Serie', 'Set')} ${i + 1}</span><b class="num">${plural(s.reps, 'rep', 'reps')}</b>
-      ${s.rir === null ? `<span class="badge none">${T('Falta RIR', 'RIR missing')}</span>` : `<span class="badge b${s.rir}">RIR ${rirText(s.rir)}</span>`}</button>`;
+      ${s.rir !== null ? `<span class="badge b${s.rir}">RIR ${rirText(s.rir)}</span>` : state.useRir ? `<span class="badge none">${T('Falta RIR', 'RIR missing')}</span>` : ''}</button>`;
     if (isOpen) h += `<div class="edit">
       <div><span class="lab">${T('¿Cuántas repeticiones hiciste?', 'How many reps did you do?')} ${goal}</span><div class="step">
         <button data-a="reps" data-n="-1" ${arg} aria-label="${T('Una repetición menos', 'One rep fewer')}">−</button><output class="num">${s.reps}</output>
         <button data-a="reps" data-n="1" ${arg} aria-label="${T('Una repetición más', 'One rep more')}">+</button></div></div>
-      <div><span class="lab">${T('¿Cuántas te quedaban en reserva? (RIR)', 'How many reps in reserve? (RIR)')}</span><div class="chips">${[0, 1, 2, 3, 4, 5].map(r =>
-        `<button data-a="rir" data-n="${r}" ${arg} aria-pressed="${s.rir === r}" class="${s.rir === r ? 'b' + r : ''}">${rirText(r)}</button>`).join('')}</div></div>
+      ${state.useRir ? `<div><div class="row lab" style="align-items:baseline"><span class="grow">${T('¿Cuántas te quedaban en reserva? (RIR)', 'How many reps in reserve? (RIR)')}</span>
+        <button class="link small" data-a="rirHelp">${T('¿Qué es?', 'What’s this?')}</button></div><div class="chips">${[0, 1, 2, 3, 4, 5].map(r =>
+        `<button data-a="rir" data-n="${r}" ${arg} aria-pressed="${s.rir === r}" class="${s.rir === r ? 'b' + r : ''}">${rirText(r)}</button>`).join('')}</div></div>` : ''}
       <label><span class="lab">${T('Peso usado', 'Weight used')}</span><input data-c="weight" ${arg} maxlength="120" value="${esc(s.weight)}"></label>
       <button class="link danger" style="justify-self:start" data-a="setUndo" ${arg}>${T('Borrar esta serie', 'Delete this set')}</button></div>`;
     h += '</div>';
@@ -673,7 +697,7 @@ function viewCal() {
     const sets = e.sets.filter(Boolean);
     const info = rec && sets.length
       ? sets.map(s => `${s.reps}${s.rir === null ? '' : ` (RIR ${rirText(s.rir)})`}`).join(', ')
-      : [e.target, e.weight].filter(Boolean).join(' · ');
+      : [targetText(e.target), e.weight].filter(Boolean).join(' · ');
     return `<li><h2>${esc(e.name)}</h2><p class="small muted num">${esc(info)}</p></li>`;
   }).join('')}</ul></div>`;
   const label = sel === now ? (rec ? T('Continuar entrenamiento', 'Continue workout') : T('Empezar entrenamiento', 'Start workout'))
@@ -773,7 +797,7 @@ function viewTraining() {
     <div class="actions"><button class="btn main" data-a="tab" data-id="hoy">${T('Ir a Hoy', 'Go to Today')}</button></div></div>`;
   const dates = sessionDates(), at = dates.indexOf(k), list = entries(k), p = progress(k);
   const sets = list.flatMap(e => e.sets.filter(Boolean));
-  const reps = sets.reduce((n, s) => n + s.reps, 0), missing = sets.filter(s => s.rir === null).length;
+  const reps = sets.reduce((n, s) => n + s.reps, 0), missing = state.useRir ? sets.filter(s => s.rir === null).length : 0, showRir = state.useRir || sets.some(s => s.rir !== null);
   const sub = [longDate(k), dateOf(k).getFullYear(), weekLabel(k), state.gyms[k]].filter(Boolean).join(' · ');
   let h = `<header class="head"><p class="muted">${T('Resumen del entrenamiento', 'Workout summary')}</p>
     <div class="row" style="align-items:center"><h1 class="grow">${esc(nameOf(k))}</h1>
@@ -797,13 +821,13 @@ function viewTraining() {
   }
   h += list.map((e, j) => {
     const targets = parseTarget(e.target), c = comps[j];
-    return `<section class="card pad"><h2>${esc(e.name)}</h2><p class="small muted">${T('Objetivo', 'Target')}: ${esc(e.target)}${e.machine ? ` · ${esc(e.machine)}` : ''}${c ? ` · ${T('comparado con', 'compared with')} ${shortDate(c.date)}` : ''}</p>
+    return `<section class="card pad"><h2>${esc(e.name)}</h2><p class="small muted">${T('Objetivo', 'Target')}: ${esc(targetText(e.target))}${e.machine ? ` · ${esc(e.machine)}` : ''}${c ? ` · ${T('comparado con', 'compared with')} ${shortDate(c.date)}` : ''}</p>
       ${e.setup ? `<p class="small muted">${T('Ajustes', 'Settings')}: ${esc(e.setup)}</p>` : ''}
-      <table class="sum num ${c ? 'cmp' : ''}"><thead><tr><th scope="col">${T('Serie', 'Set')}</th><th scope="col">${T('Peso', 'Weight')}</th><th scope="col">Reps</th><th scope="col">RIR</th>${c ? `<th scope="col">${T('Cambio', 'Change')}</th>` : ''}</tr></thead>
+      <table class="sum num ${c ? 'cmp' : ''}"><thead><tr><th scope="col">${T('Serie', 'Set')}</th><th scope="col">${T('Peso', 'Weight')}</th><th scope="col">Reps</th>${showRir ? `<th scope="col"><button class="link" data-a="rirHelp" aria-label="${T('RIR: qué es', 'RIR: what it means')}">RIR</button></th>` : ''}${c ? `<th scope="col">${T('Cambio', 'Change')}</th>` : ''}</tr></thead>
       <tbody>${e.sets.map((s, i) => `<tr><th scope="row">${i + 1}${targets[i] ? '' : ' <span class="small">extra</span>'}</th>${s
         ? `<td>${s.weight ? esc(s.weight) : `<span class="muted">${T('Sin anotar', 'Not noted')}</span>`}</td><td><b>${s.reps}</b></td>
-           <td>${s.rir === null ? `<span class="muted" aria-label="${T('Sin anotar', 'Not noted')}">–</span>` : `<span class="badge b${s.rir}">${rirText(s.rir)}</span>`}</td>${c ? `<td class="small">${setChange(c, i, s)}</td>` : ''}`
-        : `<td colspan="${c ? 4 : 3}" class="muted">${T('Sin registrar', 'Not logged')}</td>`}</tr>`).join('')}</tbody></table></section>`;
+           ${showRir ? `<td>${s.rir === null ? `<span class="muted" aria-label="${T('Sin anotar', 'Not noted')}">–</span>` : `<span class="badge b${s.rir}">${rirText(s.rir)}</span>`}</td>` : ''}${c ? `<td class="small">${setChange(c, i, s)}</td>` : ''}`
+        : `<td colspan="${2 + (showRir ? 1 : 0) + (c ? 1 : 0)}" class="muted">${T('Sin registrar', 'Not logged')}</td>`}</tr>`).join('')}</tbody></table></section>`;
   }).join('');
   return h + `<button class="btn full" data-a="openDay" data-k="${k}">${k === today() && p.done < p.total ? T('Continuar entrenamiento', 'Continue workout') : T('Corregir registro', 'Edit log')}</button>`;
 }
@@ -1053,7 +1077,7 @@ function pickSheet() {
   openSheet(`<form data-form="pick" novalidate><h2>${T('Agregar a mi rutina', 'Add to my routine')}</h2>
     <p class="small muted">${T('Desmarca los que no quieras. Después puedes editarlos en Plan › Rutina.', 'Uncheck the ones you don’t want. You can edit them later in Plan › Routine.')}</p>
     <div class="picks">${found.map((f, i) => `<label class="pick"><input type="checkbox" name="pick" value="${i}" checked>
-      <span class="grow"><b>${esc(f.name)}</b><span class="small muted"> ${esc(f.target)}${f.day !== null ? ` · ${DAYS[f.day]}` : ''}</span></span></label>`).join('')}</div>
+      <span class="grow"><b>${esc(f.name)}</b><span class="small muted"> ${esc(targetText(f.target))}${f.day !== null ? ` · ${DAYS[f.day]}` : ''}</span></span></label>`).join('')}</div>
     <label><span class="lab">${anyDay ? T('Día para los que no dicen día', 'Day for the ones without a day') : T('Agregar al día', 'Add to day')}</span><select name="day">${DAYS.map((n, i) =>
       `<option value="${i}" ${i === dow(today()) ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <div class="actions"><button type="button" class="btn" data-a="close">${T('Cancelar', 'Cancel')}</button><button class="btn main">${T('Agregar', 'Add')}</button></div></form>`);
@@ -1067,7 +1091,7 @@ function routinesSheet() {
       const cur = b.day !== null ? state.plan[b.day] : null, busy = cur && cur.ex.length;
       return `<fieldset class="rblock"><label class="pick"><input type="checkbox" name="use" value="${i}" ${busy ? '' : 'checked'}>
         <span class="grow"><b>${esc(b.name)}</b><span class="small muted"> · ${plural(b.ex.length, T('ejercicio', 'exercise'), T('ejercicios', 'exercises'))}</span></span></label>
-        <p class="small muted">${b.ex.map(e => `${esc(e.name)} ${esc(e.target)}`).join(' · ')}</p>
+        <p class="small muted">${b.ex.map(e => `${esc(e.name)} ${esc(targetText(e.target))}`).join(' · ')}</p>
         <select name="day${i}" aria-label="${T('Día para', 'Day for')} ${esc(b.name)}">${DAYS.map((n, j) => `<option value="${j}" ${j === b.day ? 'selected' : ''}>${n}${
           state.plan[j].ex.length ? ` (${T('ya tiene', 'has')} ${esc(state.plan[j].name || T('rutina', 'a routine'))})` : ''}</option>`).join('')}</select>
         ${busy ? `<p class="small warn">${T(`${DAYS[b.day]} ya tiene «${esc(cur.name || 'rutina')}». Si la marcas, se reemplaza; los ejercicios que coinciden conservan su historial.`,
@@ -1108,7 +1132,7 @@ function viewPlan() {
     <input data-c="dayName" maxlength="40" placeholder="${T('Por ejemplo: Push, Pierna', 'For example: Push, Legs')}" value="${esc(p.name)}"></label>
     <h2 class="title">${T('Ejercicios', 'Exercises')}</h2>
     ${p.ex.map((e, i) => `<div class="card row" style="gap:0"><button class="item grow" data-a="editEx" data-id="${esc(e.id)}">
-      <div class="grow"><h2>${esc(e.name)}</h2><p class="small muted">${esc([e.target, e.weight].filter(Boolean).join(' · '))}</p></div></button>
+      <div class="grow"><h2>${esc(e.name)}</h2><p class="small muted">${esc([targetText(e.target), e.weight].filter(Boolean).join(' · '))}</p></div></button>
       <button class="icon" data-a="move" data-i="${i}" data-n="-1" ${i ? '' : 'disabled'} aria-label="${T('Subir', 'Move up')} ${esc(e.name)}">↑</button>
       <button class="icon" data-a="move" data-i="${i}" data-n="1" ${i < p.ex.length - 1 ? '' : 'disabled'} aria-label="${T('Bajar', 'Move down')} ${esc(e.name)}">↓</button></div>`).join('')
       || `<p class="muted" style="margin-bottom:14px">${T('Todavía no hay ejercicios este día.', 'No exercises on this day yet.')}</p>`}
@@ -1132,6 +1156,9 @@ function viewSettings() {
     <h2 class="title">Plan</h2>
     <div class="card"><div class="setting"><h2 class="grow">${T('Semana actual', 'Current week')}</h2>${stepper('week', Math.max(1, weekOf(today())), T('semana', 'week'))}</div></div>
     <p class="small muted">${T('Cambia sola cada lunes.', 'It changes by itself every Monday.')}</p>
+    <h2 class="title">RIR</h2>
+    <div class="card">${sw('useRir', T('Anotar RIR', 'Log RIR'), T('Pregunta cuántas repeticiones te quedaban en reserva en cada serie.', 'Asks how many reps you had left in each set.'))}
+    <button class="item" style="border-top:1px solid var(--line)" data-a="rirHelp"><div class="grow"><h2>${T('¿Qué es RIR?', 'What is RIR?')}</h2></div></button></div>
     <h2 class="title">${T('Idioma', 'Language')}</h2>
     ${langPicker()}
     ${native ? backupSettings() : webBackupSettings()}`;
@@ -1211,25 +1238,58 @@ function ask(title, text, button, fn) {
 }
 function exSheet(id) {
   const e = state.plan[ui.editDay].ex.find(x => x.id === id) || { name: '', weight: '', target: '', machine: '', setup: '' };
-  openSheet(`<form data-id="${esc(id || '')}" novalidate><h2>${id ? T('Editar ejercicio', 'Edit exercise') : T('Nuevo ejercicio', 'New exercise')}</h2>
+  const t = splitTarget(e.target), w = splitWeight(e.weight);
+  const num = (name, label, value, extra = '') => `<label><span class="lab">${label}</span><input name="${name}" inputmode="numeric" pattern="[0-9]*" maxlength="3" autocomplete="off" value="${value}" ${extra}></label>`;
+  openSheet(`<form data-id="${esc(id || '')}" data-complex="${t.complex}" data-weight="${w.simple}" novalidate><h2>${id ? T('Editar ejercicio', 'Edit exercise') : T('Nuevo ejercicio', 'New exercise')}</h2>
     <label><span class="lab">${T('Nombre', 'Name')}</span><input name="name" maxlength="120" value="${esc(e.name)}"></label>
-    <label><span class="lab">${T('Series y repeticiones', 'Sets and reps')}</span><input name="target" maxlength="120" autocapitalize="off" placeholder="${T('3x15 o 5x8a10', '3x15 or 5x8-10')}" value="${esc(e.target)}"></label>
+    <div class="grid3">${num('sets', T('Series', 'Sets'), t.sets, 'maxlength="2"')}${num('reps', T('Repeticiones', 'Reps'), t.min)}${num('max', T('Hasta', 'Up to'), t.max, `placeholder="${T('opcional', 'optional')}"`)}</div>
+    ${t.complex ? `<p class="small muted">${T(`Ahora: ${esc(targetText(e.target))}. Si cambias estos números, todas las series quedarán iguales.`, `Now: ${esc(targetText(e.target))}. If you change these numbers, all sets will be the same.`)}</p>` : ''}
     <p id="preview" class="small muted"></p>
-    <label><span class="lab">${T('Peso (opcional)', 'Weight (optional)')}</span><input name="weight" maxlength="120" value="${esc(e.weight)}"></label>
+    <div class="weight"><label><span class="lab">${T('Peso (opcional)', 'Weight (optional)')}</span><input name="weight" inputmode="decimal" maxlength="7" autocomplete="off" value="${esc(w.num)}"></label>
+      <label><span class="lab">${T('Unidad', 'Unit')}</span><select name="unit"><option value="kg" ${w.unit === 'kg' ? 'selected' : ''}>kg</option><option value="lbs" ${w.unit === 'lbs' ? 'selected' : ''}>lbs</option></select></label></div>
+    ${w.simple ? '' : `<p class="small muted">${T(`Ahora: ${esc(e.weight)}. Se mantiene si no cambias el peso.`, `Now: ${esc(e.weight)}. It stays as is unless you change the weight.`)}</p>`}
     <label><span class="lab">${T('Máquina (opcional)', 'Machine (optional)')}</span><input name="machine" maxlength="80" placeholder="${T('Por ejemplo: Hammer Strength, polea 2', 'For example: Hammer Strength, cable 2')}" value="${esc(e.machine || '')}"></label>
     <label><span class="lab">${T('Ajustes de la máquina (opcional)', 'Machine settings (optional)')}</span><textarea name="setup" maxlength="160" rows="2" placeholder="${T('Por ejemplo: asiento 4, rodillo 2', 'For example: seat 4, roller 2')}">${esc(e.setup || '')}</textarea></label>
-    <div class="actions"><button type="button" class="btn" data-a="close">${T('Cancelar', 'Cancel')}</button><button class="btn main">${T('Guardar', 'Save')}</button></div>
+    <div class="actions"><button type="button" class="btn" data-a="close">${T('Cancelar', 'Cancel')}</button><button class="btn main" id="saveEx">${T('Guardar', 'Save')}</button></div>
     ${id ? `<button type="button" class="link danger" data-a="delEx" data-id="${esc(id)}">${T('Quitar de la rutina', 'Remove from routine')}</button>` : ''}</form>`);
+  const f = sheet.querySelector('form');
+  f.dataset.start = formValues(f);
   preview();
+}
+const formValues = f => [...f.elements].filter(x => x.name).map(x => x.value).join('\u0001');
+// Objetivo armado con los tres números, o null si no son válidos.
+function targetFrom(f) {
+  const n = +f.elements.sets.value, min = +f.elements.reps.value, max = +f.elements.max.value || min;
+  if (!n || n > 20 || !min || max < min) return null;
+  return `${n}x${min}${max > min ? 'a' + max : ''}`;
 }
 function preview() {
   const f = sheet.querySelector('form'), p = $('#preview');
   if (!f || !p) return;
-  const t = parseTarget(f.target.value);
+  const el = f.elements, ready = el.sets.value && el.reps.value;
+  const t = ready && targetFrom(f) && parseTarget(targetFrom(f));
   p.classList.remove('error');
-  p.textContent = t ? `${plural(t.length, T('serie', 'set'), T('series', 'sets'))}: ${t.map(range).join(', ')}`
-    : T('Escribe series x repeticiones. Si cambian entre series, sepáralas con coma: 1x6a8, 1x8, 1x8a12',
-      'Write sets x reps. If they change between sets, separate them with commas: 1x6-8, 1x8, 1x8-12');
+  p.textContent = t ? `${plural(t.length, T('serie', 'set'), T('series', 'sets'))} ${T('de', 'of')} ${range(t[0])} ${T('repeticiones', 'reps')}`
+    : +el.sets.value > 20 ? T('Máximo 20 series.', '20 sets max.')
+    : ready && el.max.value && +el.max.value < +el.reps.value ? T('«Hasta» debe ser mayor que las repeticiones.', '“Up to” must be more than the reps.')
+    : T('Usa «Hasta» para un rango: 8 hasta 10 repeticiones.', 'Use “Up to” for a range: 8 up to 10 reps.');
+  // Al editar, Guardar solo se activa si algo cambió.
+  const save = $('#saveEx');
+  if (save && f.dataset.id) save.disabled = formValues(f) === f.dataset.start;
+}
+function rirHelp() {
+  openSheet(`<h2>${T('RIR: repeticiones en reserva', 'RIR: reps in reserve')}</h2>
+    <p style="margin-top:8px">${T('Es cuántas repeticiones más podrías haber hecho con buena técnica antes de no poder más.', 'It’s how many more reps you could have done with good form before you couldn’t do any more.')}</p>
+    <ul class="rirlist small">
+      <li><span class="badge b0">0</span>${T('No podías hacer ni una más.', 'You couldn’t do a single more.')}</li>
+      <li><span class="badge b1">1</span><span class="badge b2">2</span>${T('Muy pesado: te quedaban una o dos.', 'Very hard: one or two left.')}</li>
+      <li><span class="badge b3">3</span><span class="badge b4">4</span>${T('Exigente, pero con margen.', 'Challenging, with some room left.')}</li>
+      <li><span class="badge b5">5+</span>${T('Fácil.', 'Easy.')}</li></ul>
+    <p class="small muted">${T('Sirve para ajustar el peso: si en todas las series te quedan 4 o más, súbelo; si llegas a 0 antes de terminar las repeticiones, bájalo.',
+      'It helps you adjust the weight: if you have 4 or more left on every set, go heavier; if you hit 0 before finishing the reps, go lighter.')}</p>
+    <p class="small muted" style="margin-top:8px">${state.useRir ? T('Anotarlo es opcional. Si no lo quieres usar, la app dejará de preguntarlo.', 'Logging it is optional. If you turn it off, the app stops asking.')
+      : T('Ahora no se pregunta el RIR. Puedes volver a usarlo cuando quieras.', 'RIR isn’t being asked right now. You can turn it back on anytime.')}</p>
+    <div class="actions"><button class="btn" data-a="rirToggle">${state.useRir ? T('No usar RIR', 'Don’t use RIR') : T('Usar RIR', 'Use RIR')}</button><button class="btn main" data-a="close">${T('Entendido', 'Got it')}</button></div>`);
 }
 let firstWeek = 1;
 function welcome() {
@@ -1237,6 +1297,14 @@ function welcome() {
     <p class="muted" style="margin:8px 0 18px">${T('La app cambiará el número cada lunes. Puedes corregirlo en Ajustes.', 'The app will update the number every Monday. You can change it in Settings.')}</p>
     ${stepper('firstWeek', firstWeek, T('semana', 'week'))}
     <div class="actions"><button class="btn main" data-a="begin">${T('Empezar', 'Start')}</button></div>`);
+}
+
+// Al terminar el día se cierran los ejercicios y se sube al aviso de «Entrenamiento completo».
+function showFinished() {
+  ui.openEx = null; ui.openSet = null;
+  if (curDate() === today()) stopRest();
+  draw();
+  $('#view').scrollTop = 0; ui.scroll[screenKey()] = 0;
 }
 
 // ---------- Acciones ----------
@@ -1256,7 +1324,7 @@ const actions = {
   },
   openSet(d) { const s = `${d.id}:${d.i}`; ui.openSet = ui.openSet === s ? null : s; draw(); },
   setDone(d) {
-    const k = curDate(), i = +d.i;
+    const k = curDate(), i = +d.i, was = finished(k);
     if (k > today()) return;
     const list = changeEntry(k, d.id, e => {
       if (e.sets[i]) return;
@@ -1266,6 +1334,7 @@ const actions = {
     });
     if (!list) return;
     ui.openEx = d.id; ui.openSet = `${d.id}:${d.i}`;
+    if (!was && finished(k)) return showFinished();
     if (k === today()) {
       const nx = nextUp(list, d.id);
       if (nx) startRest(nx.text, `${k}:${d.id}:${d.i}`); else stopRest();
@@ -1286,7 +1355,16 @@ const actions = {
   },
   addSet(d) { ui.openEx = d.id; changeEntry(curDate(), d.id, e => { if (e.sets.length < 30) e.sets.push(null); }); draw(); },
   reps(d) { changeEntry(curDate(), d.id, e => { const s = e.sets[+d.i]; s.reps = clamp(s.reps + +d.n, 0, 999); }); draw(); },
-  rir(d) { ui.openSet = null; ui.openEx = d.id; changeEntry(curDate(), d.id, e => { e.sets[+d.i].rir = +d.n; }); draw(); },
+  rir(d) {
+    const k = curDate(), was = finished(k);
+    ui.openSet = null; ui.openEx = d.id; changeEntry(k, d.id, e => { e.sets[+d.i].rir = +d.n; });
+    if (!was && finished(k)) showFinished(); else draw();
+  },
+  rirHelp() { rirHelp(); },
+  rirToggle() {
+    state.useRir = !state.useRir; save(); sheet.close(); draw();
+    toast(state.useRir ? T('Se volverá a preguntar el RIR', 'RIR will be asked again') : T('Ya no se preguntará el RIR', 'RIR won’t be asked anymore'));
+  },
 
   restManual() {
     const e = entries(today()).find(x => x.sets.includes(null));
@@ -1432,7 +1510,14 @@ document.addEventListener('change', ev => {
   if (d.c === 'setup') setMachine(curDate(), d.id, 'setup', el.value.trim().slice(0, 160));
   if (d.c === 'weight') changeEntry(curDate(), d.id, e => { if (e.sets[+d.i]) e.sets[+d.i].weight = el.value.trim(); });
 });
-sheet.addEventListener('input', preview);
+// Series y repeticiones solo aceptan números; el peso, números con un decimal.
+sheet.addEventListener('input', ev => {
+  const el = ev.target;
+  if (['sets', 'reps', 'max'].includes(el.name)) el.value = el.value.replace(/\D/g, '');
+  if (el.name === 'weight' && el.closest('form:not([data-form])')) el.value = el.value.replace(/[^\d.,]/g, '').replace(/([.,]\d*)[.,].*/, '$1');
+  preview();
+});
+sheet.addEventListener('change', preview);
 sheet.addEventListener('cancel', ev => { if (!state.onboarded) ev.preventDefault(); });
 sheet.addEventListener('submit', ev => {
   ev.preventDefault();
@@ -1495,12 +1580,17 @@ sheet.addEventListener('submit', ev => {
       : T('Esos ejercicios ya estaban en tu rutina', 'Those exercises were already in your routine'));
     return;
   }
-  const p = $('#preview');
+  const p = $('#preview'), ex = state.plan[ui.editDay].ex, old = ex.find(e => e.id === f.dataset.id);
+  const start = (f.dataset.start || '').split('\u0001'), names = [...f.elements].filter(x => x.name).map(x => x.name);
+  const same = (...n) => n.every(x => f.elements[x].value === start[names.indexOf(x)]);
+  // Si no se tocaron los números, se conserva el objetivo y el peso tal como estaban (por ejemplo "1x6a8, 1x8").
+  const target = old && f.dataset.complex === 'true' && same('sets', 'reps', 'max') ? old.target : targetFrom(f);
   const problem = !val('name') ? T('Escribe el nombre del ejercicio.', 'Enter the exercise name.')
-    : !parseTarget(val('target')) ? T('Revisa las series. Ejemplos: 3x15, 5x8a10 o 1x6a8, 1x8 (máximo 20 series).', 'Check the sets. Examples: 3x15, 5x8-10 or 1x6-8, 1x8 (20 sets max).') : '';
+    : !target ? T('Escribe las series (1 a 20) y las repeticiones.', 'Enter the sets (1 to 20) and the reps.') : '';
   if (problem) { p.textContent = problem; p.classList.add('error'); return; }
-  const data = { name: val('name'), target: val('target'), weight: val('weight'), machine: val('machine').slice(0, 80), setup: val('setup').slice(0, 160) };
-  const ex = state.plan[ui.editDay].ex, old = ex.find(e => e.id === f.dataset.id);
+  const num = val('weight').replace(',', '.');
+  const weight = old && f.dataset.weight === 'false' && same('weight', 'unit') ? old.weight : num ? `${num} ${f.elements.unit.value}` : '';
+  const data = { name: val('name'), target, weight, machine: val('machine').slice(0, 80), setup: val('setup').slice(0, 160) };
   if (old) Object.assign(old, data); else ex.push({ id: newId(), ref: '', ...data });
   save(); sheet.close(); draw();
 });
