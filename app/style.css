@@ -209,3 +209,9 @@ main{padding-top:calc(20px + env(safe-area-inset-top))}
 #bottom{padding-bottom:env(safe-area-inset-bottom)}
 #toast{top:calc(16px + env(safe-area-inset-top))}
 dialog{padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+
+#rest.idle{padding:8px 16px;border-bottom:1px solid var(--line)}
+.restgo{border:1.5px solid var(--accent);color:var(--accent);min-height:48px}
+.edit.pre{margin-top:10px;margin-bottom:12px}
+.tip{border-left:3px solid var(--accent);background:var(--raise);border-radius:10px;padding:10px 12px;margin:10px 0}
+.cmpwith{display:block;margin-bottom:12px}
