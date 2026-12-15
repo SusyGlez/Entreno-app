@@ -180,8 +180,8 @@ input[type=date]{color-scheme:dark}
 #rest.over{background:var(--accent);color:var(--ink)}
 #rest.over .btn{background:var(--ink);color:var(--text)}
 #rest.over .muted{color:var(--ink)}
-#tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
-#tabs button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:0;min-height:60px;font-size:12px;color:var(--muted)}
+#tabs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
+#tabs button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:0;min-height:60px;font-size:11px;color:var(--muted)}
 #tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 #tabs [aria-current=page]{color:var(--accent);font-weight:650}
 dialog{margin:auto auto 0;width:100%;max-width:560px;max-height:92%;overflow-y:auto;border:0;border-radius:20px 20px 0 0;background:var(--card);color:var(--text);padding:24px 20px 20px}
@@ -215,3 +215,19 @@ dialog{padding-bottom:calc(20px + env(safe-area-inset-bottom))}
 .edit.pre{margin-top:10px;margin-bottom:12px}
 .tip{border-left:3px solid var(--accent);background:var(--raise);border-radius:10px;padding:10px 12px;margin:10px 0}
 .cmpwith{display:block;margin-bottom:12px}
+
+.steprow{display:grid;grid-template-columns:1fr 52px 52px 40px;gap:8px;align-items:center;margin-bottom:8px}
+.steprow.head{margin-bottom:4px}
+.steprow input{text-align:left}
+.steprow input[name=smin],.steprow input[name=ssec]{text-align:center;padding-inline:4px}
+.runcard{text-align:center;margin-bottom:14px}
+.runcard .phase{font-size:26px;font-weight:750}
+.runcard .big{font-size:76px;line-height:1.05;font-weight:750;letter-spacing:-.03em;margin:6px 0 14px}
+.runcard.paused .big{opacity:.5}
+.rounds{display:flex;gap:6px;margin-top:10px}
+.rounds i{flex:1;height:6px;border-radius:3px;background:var(--raise)}
+.rounds i.on{background:var(--r3)}
+.rounds i.now{background:var(--accent)}
+.cardiobar{display:flex;align-items:center;gap:10px;text-align:left;border:1.5px solid var(--accent);min-height:48px}
+.cardiobar b{font-size:20px;color:var(--accent)}
+.hist{width:100%;text-align:left;align-items:center;padding:8px 0}

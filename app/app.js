@@ -5,6 +5,7 @@ const esc = v => String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const copy = o => JSON.parse(JSON.stringify(o));
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const CARDIO_ROUNDS = 20, CARDIO_STEPS = 6;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // ---------- Idioma ----------
@@ -87,6 +88,7 @@ function seed() {
   return {
     v: 1, onboarded: false, weekNum: 1, weekAnchor: mondayOf(today()),
     lang: 'auto', useRir: true, rest: 90, sound: true, vibrate: true, timer: null, sessions: {}, lastShare: 0, shareSnooze: 0, docs: [], body: [], moves: {}, gyms: {}, photos: {},
+    cardio: [], cardioLog: {}, run: null,
     plan: DAYS.map(() => ({ name: '', ex: [] })),
   };
 }
@@ -99,6 +101,25 @@ const METRICS = [
   { key: 'brazo', get label() { return T('Brazo contraído', 'Flexed arm'); }, unit: 'cm', min: 10, max: 100 },
   { key: 'muslo', get label() { return T('Muslo medio', 'Mid thigh'); }, unit: 'cm', min: 10, max: 150 },
 ];
+
+// Rutinas de cardio, lo que se hizo cada día y el cardio en curso.
+function cleanCardio(d, str, int, isDate) {
+  const steps = a => (Array.isArray(a) ? a : []).slice(0, CARDIO_STEPS).filter(x => x && str(x.name, 40).trim() && Number.isInteger(x.sec) && x.sec >= 5)
+    .map(x => ({ name: str(x.name, 40).trim(), sec: clamp(x.sec, 5, 5999) }));
+  const cardio = (Array.isArray(d.cardio) ? d.cardio : []).slice(0, 50).filter(c => c && str(c.name, 60).trim())
+    .map(c => ({ id: str(c.id, 40) || newId(), name: str(c.name, 60).trim(), rounds: int(c.rounds, 1, CARDIO_ROUNDS, 1), steps: steps(c.steps) }))
+    .filter(c => c.steps.length);
+  const cardioLog = Object.fromEntries(Object.entries(d.cardioLog && typeof d.cardioLog === 'object' ? d.cardioLog : {})
+    .filter(([k, v]) => isDate(k) && Array.isArray(v))
+    .map(([k, v]) => [k, v.slice(0, 30).filter(x => x && str(x.name, 60)).map(x => ({
+      name: str(x.name, 60), rounds: int(x.rounds, 0, CARDIO_ROUNDS, 0), total: int(x.total, 1, CARDIO_ROUNDS, 1),
+      sec: int(x.sec, 0, 86400, 0), plan: str(x.plan, 300) }))])
+    .filter(([, v]) => v.length));
+  const x = d.run, st = x && steps(x.steps);
+  const run = x && st.length && str(x.name, 60) && Number.isFinite(x.start) && (x.paused === null || Number.isFinite(x.paused))
+    ? { name: str(x.name, 60), rounds: int(x.rounds, 1, CARDIO_ROUNDS, 1), steps: st, start: x.start, paused: x.paused, beeped: int(x.beeped, 0, 999, 0) } : null;
+  return { cardio, cardioLog, run };
+}
 
 // Revisa y limpia los datos guardados o importados. Lanza un error si no son de esta app.
 function normalize(d) {
@@ -153,6 +174,7 @@ function normalize(d) {
     // Gimnasio donde entrenó cada día: fecha → nombre.
     gyms: Object.fromEntries(Object.entries(d.gyms && typeof d.gyms === 'object' ? d.gyms : {})
       .filter(([k, v]) => isDate(k) && str(v, 60).trim()).map(([k, v]) => [k, str(v, 60).trim()])),
+    ...cleanCardio(d, str, int, isDate),
     body: (Array.isArray(d.body) ? d.body : []).slice(0, 1000).filter(b => b && isDate(b.date)).map(b => {
       const out = { id: str(b.id, 40) || newId(), date: b.date, note: str(b.note, 200) };
       for (const m of METRICS) out[m.key] = Number.isFinite(b[m.key]) && b[m.key] >= m.min && b[m.key] <= m.max ? b[m.key] : null;
@@ -430,13 +452,16 @@ function drawRest() {
   let t = state.timer;
   if (t && Date.now() - t.end > 6e5) { state.timer = t = null; save(); }
   const left = t ? Math.ceil((t.end - Date.now()) / 1000) : 0;
-  const idle = !t && ui.restIdle;
-  const mode = !t ? (idle ? 'idle:' + state.rest : '') : left > 0 ? 'run:' + t.next : 'over:' + t.next;
+  const ra = !t && state.run && ui.tab !== 'cardio' ? runAt(state.run) : null;
+  const idle = !t && !ra && ui.restIdle;
+  const mode = t ? (left > 0 ? 'run:' + t.next : 'over:' + t.next) : ra ? `cardio:${ra.i}:${!!state.run.paused}` : idle ? 'idle:' + state.rest : '';
   if (mode !== restMode) {
     restMode = mode;
-    box.hidden = !t && !idle;
+    box.hidden = !t && !idle && !ra;
     box.classList.toggle('over', !!t && left <= 0);
-    box.classList.toggle('idle', idle);
+    box.classList.toggle('idle', idle || !!ra);
+    if (ra && ra.phase) box.innerHTML = `<button class="btn full cardiobar" data-a="tab" data-id="cardio"><span class="grow">${esc(ra.phase.name)} · ${T('serie', 'set')} ${ra.phase.round + 1}/${state.run.rounds}${state.run.paused ? T(' · en pausa', ' · paused') : ''}</span>
+      <b class="num"></b></button>`;
     if (idle) box.innerHTML = `<button class="btn full restgo" data-a="restManual">${T('Iniciar descanso', 'Start rest')} · <span class="num">${clock(state.rest)}</span></button>`;
     if (t) {
       box.innerHTML = left > 0
@@ -447,7 +472,8 @@ function drawRest() {
            <button class="btn" data-a="restStop">${T('Listo', 'Done')}</button></div>`;
     }
   }
-  if (!native) keepAwake(!!t && left > 0);
+  if (ra && ra.phase) box.querySelector('.num').textContent = clock(ra.left);
+  if (!native) keepAwake((!!t && left > 0) || (!!state.run && !state.run.paused));
   if (t && left > 0) {
     box.querySelector('.time').textContent = clock(left);
     box.querySelector('.prog').style.width = `${clamp((t.end - Date.now()) / t.total / 10, 0, 100)}%`;
@@ -462,10 +488,11 @@ const ICONS = {
   cal: '<path d="M4 6h16v14H4zM4 10.5h16M8 3.5V7M16 3.5V7"/>',
   resumen: '<path d="M4 20h16M7 16v-4M12 16V5M17 16V9"/>',
   rutina: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
+  cardio: '<circle cx="12" cy="13.5" r="7"/><path d="M12 13.5V10M10 3h4M17.5 7.5l1.5-1.5"/>',
   ajustes: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
 };
 const TABS = {
-  get hoy() { return T('Hoy', 'Today'); }, get cal() { return T('Calendario', 'Calendar'); },
+  get hoy() { return T('Hoy', 'Today'); }, get cardio() { return 'Cardio'; }, get cal() { return T('Calendario', 'Calendar'); },
   get resumen() { return T('Resumen', 'Summary'); }, get rutina() { return 'Plan'; }, get ajustes() { return T('Ajustes', 'Settings'); },
 };
 
@@ -474,7 +501,7 @@ let shown = '';
 function draw() {
   const v = $('#view');
   if (shown) ui.scroll[shown] = v.scrollTop;
-  v.innerHTML = { hoy: viewDay, cal: viewCal, resumen: viewSummary, rutina: viewPlan, ajustes: viewSettings }[ui.tab]();
+  v.innerHTML = { hoy: viewDay, cardio: viewCardio, cal: viewCal, resumen: viewSummary, rutina: viewPlan, ajustes: viewSettings }[ui.tab]();
   shown = screenKey();
   v.scrollTop = ui.scroll[shown] || 0;
   if (document.querySelector('img.page')) loadPages();
@@ -720,10 +747,10 @@ function viewCal() {
   for (let wk = first; wk <= end; wk = addDays(wk, 7)) {
     h += `<span class="wk num">${weekOf(wk) > 0 ? weekOf(wk) : ''}</span>`;
     for (let i = 0; i < 7; i++) {
-      const k = addDays(wk, i), rec = state.sessions[k], p = rec && progress(k);
-      const planned = !rec && k >= now && planOf(k).ex.length;
-      const status = (rec ? (p.done === p.total ? 'done' : 'part') : planned ? 'plan' : '') + (!rec && isMoved(k) && k >= now ? ' moved' : '');
-      const label = rec || planned ? nameOf(k) : '';
+      const k = addDays(wk, i), rec = state.sessions[k], p = rec && progress(k), cardioOnly = !rec && !!state.cardioLog[k];
+      const planned = !rec && !cardioOnly && k >= now && planOf(k).ex.length;
+      const status = (rec ? (p.done === p.total ? 'done' : 'part') : cardioOnly ? 'done' : planned ? 'plan' : '') + (!rec && isMoved(k) && k >= now ? ' moved' : '');
+      const label = rec || planned ? nameOf(k) : cardioOnly ? 'Cardio' : '';
       const say = ({ done: T('completo', 'complete'), part: T('incompleto', 'incomplete'), plan: T('programado', 'planned') }[status.split(' ')[0]] || T('sin registro', 'not logged'))
         + (status.includes('moved') ? T(', cambiado de día', ', moved') : '');
       h += `<button class="day ${status} ${k.slice(0, 7) !== ui.month ? 'out' : ''} ${k === now ? 'today' : ''} ${k === sel ? 'sel' : ''}"
@@ -733,10 +760,10 @@ function viewCal() {
   }
   h += `</div><div class="key"><span><i style="background:var(--raise)"></i>${T('Programado', 'Planned')}</span>
     <span><i style="background:var(--accent)"></i>${T('Incompleto', 'Incomplete')}</span><span><i style="background:var(--r3)"></i>${T('Completo', 'Complete')}</span><span><i class="mv"></i>${T('Cambiado de día', 'Moved')}</span></div>`;
-  const list = entries(sel), rec = state.sessions[sel];
+  const list = entries(sel), rec = state.sessions[sel], cardio = state.cardioLog[sel] ? cardioCard(sel) : '';
   h += `<p class="muted">${[longDate(sel), weekLabel(sel)].filter(Boolean).join(' · ')}</p>
-    <h1 style="font-size:22px;margin-bottom:10px">${esc(nameOf(sel) || T('Sin ejercicios', 'No exercises'))}</h1>`;
-  if (!list.length) return h + (isMoved(sel) ? `<p class="muted">${T('Recorriste el entrenamiento de este día.', 'You moved this day’s workout.')}</p>
+    <h1 style="font-size:22px;margin-bottom:10px">${esc(nameOf(sel) || (cardio ? 'Cardio' : T('Sin ejercicios', 'No exercises')))}</h1>`;
+  if (!list.length) return h + cardio + (cardio ? `<button class="btn main full" style="margin-bottom:10px" data-a="summary" data-k="${sel}">${T('Ver resumen', 'See summary')}</button>` : '') + (isMoved(sel) ? `<p class="muted">${T('Recorriste el entrenamiento de este día.', 'You moved this day’s workout.')}</p>
     <button class="btn" data-a="unmove" data-k="${sel}">${T('Volver a lo normal en este día', 'Set this day back to normal')}</button>`
     : `<button class="btn" data-a="editDay" data-i="${dow(sel)}">${T('Agregar ejercicios', 'Add exercises')}</button>`);
   h += `<div class="card pad" style="padding-block:6px"><ul class="list">${list.map(e => {
@@ -745,17 +772,19 @@ function viewCal() {
       ? sets.map(s => `${s.reps}${s.rir === null ? '' : ` (RIR ${rirText(s.rir)})`}`).join(', ')
       : [targetText(e.target), e.weight].filter(Boolean).join(' · ');
     return `<li><h2>${esc(e.name)}</h2><p class="small muted num">${esc(info)}</p></li>`;
-  }).join('')}</ul></div>`;
+  }).join('')}</ul></div>${cardio}`;
   const label = sel === now ? (rec ? T('Continuar entrenamiento', 'Continue workout') : T('Empezar entrenamiento', 'Start workout'))
     : sel > now ? T('Ver entrenamiento', 'View workout') : rec ? T('Corregir registro', 'Edit log') : T('Registrar este día', 'Log this day');
-  if (rec) h += `<button class="btn main full" style="margin-bottom:10px" data-a="summary" data-k="${sel}">${T('Ver resumen', 'See summary')}</button>`;
+  if (rec || cardio) h += `<button class="btn main full" style="margin-bottom:10px" data-a="summary" data-k="${sel}">${T('Ver resumen', 'See summary')}</button>`;
   if (canMoveFrom(sel)) h += `<button class="btn full" style="margin-bottom:10px" data-a="moveDay" data-k="${sel}">${T('Cambiar de día', 'Move to another day')}</button>`;
   return h + `<button class="btn ${rec ? '' : 'main'} full" data-a="openDay" data-k="${sel}">${label}</button>`;
 }
 
 // Fecha del resumen: la elegida o, si no hay, el último entrenamiento registrado.
 const sessionDates = () => Object.keys(state.sessions).sort();
-const sumDate = () => state.sessions[ui.sum] ? ui.sum : sessionDates().pop() || '';
+// Días con algo registrado: pesas, cardio o los dos.
+const sumDates = () => [...new Set([...Object.keys(state.sessions), ...Object.keys(state.cardioLog)])].sort();
+const sumDate = () => state.sessions[ui.sum] || state.cardioLog[ui.sum] ? ui.sum : sumDates().pop() || '';
 
 // ---------- Medidas corporales ----------
 const fmtNum = n => String(Math.round(n * 10) / 10);
@@ -849,17 +878,22 @@ function viewTraining() {
     <div class="card pad"><p>${T('Todavía no hay entrenamientos registrados. Cuando termines tu primera serie, aquí verás el peso, las repeticiones y el RIR.',
       'No workouts logged yet. When you finish your first set, you’ll see the weight, reps and RIR here.')}</p>
     <div class="actions"><button class="btn main" data-a="tab" data-id="hoy">${T('Ir a Hoy', 'Go to Today')}</button></div></div>`;
-  const dates = sessionDates(), at = dates.indexOf(k), list = entries(k), p = progress(k);
+  const dates = sumDates(), at = dates.indexOf(k), list = entries(k), p = progress(k);
+  const arrows = `<button class="icon" data-a="sumMove" data-n="-1" ${at > 0 ? '' : 'disabled'} aria-label="${T('Entrenamiento anterior', 'Previous workout')}">‹</button>
+    <button class="icon" data-a="sumMove" data-n="1" ${at < dates.length - 1 ? '' : 'disabled'} aria-label="${T('Entrenamiento siguiente', 'Next workout')}">›</button>`;
+  if (!state.sessions[k]) return `<header class="head"><p class="muted">${T('Resumen del entrenamiento', 'Workout summary')}</p>
+    <div class="row" style="align-items:center"><h1 class="grow">Cardio</h1>${arrows}</div>
+    <p class="muted">${esc([longDate(k), dateOf(k).getFullYear(), weekLabel(k)].filter(Boolean).join(' · '))}</p></header>${cardioCard(k)}`;
   const sets = list.flatMap(e => e.sets.filter(Boolean));
   const reps = sets.reduce((n, s) => n + s.reps, 0), missing = state.useRir ? sets.filter(s => s.rir === null).length : 0, showRir = state.useRir || sets.some(s => s.rir !== null);
   const sub = [longDate(k), dateOf(k).getFullYear(), weekLabel(k), state.gyms[k]].filter(Boolean).join(' · ');
   let h = `<header class="head"><p class="muted">${T('Resumen del entrenamiento', 'Workout summary')}</p>
     <div class="row" style="align-items:center"><h1 class="grow">${esc(nameOf(k))}</h1>
-    <button class="icon" data-a="sumMove" data-n="-1" ${at > 0 ? '' : 'disabled'} aria-label="${T('Entrenamiento anterior', 'Previous workout')}">‹</button>
-    <button class="icon" data-a="sumMove" data-n="1" ${at < dates.length - 1 ? '' : 'disabled'} aria-label="${T('Entrenamiento siguiente', 'Next workout')}">›</button></div>
+    ${arrows}</div>
     <p class="muted">${esc(sub)}</p>
     <p class="num" style="margin-top:10px"><b>${p.done} ${T('de', 'of')} ${plural(p.total, T('serie', 'set'), T('series', 'sets'))}</b> · <b>${plural(reps, T('repetición', 'rep'), T('repeticiones', 'reps'))}</b></p>
     ${missing ? `<p class="small muted">${T(`Falta anotar el RIR en ${plural(missing, 'serie', 'series')}.`, `RIR missing on ${plural(missing, 'set', 'sets')}.`)}</p>` : ''}</header>`;
+  h += cardioCard(k);
   const choices = cmpChoices(k), pick = ui.cmp && ui.cmp.k === k && choices.some(c => c.d === ui.cmp.d) ? ui.cmp.d : '';
   const comps = list.map(e => compareEx(e, k, pick));
   const counted = comps.filter(Boolean);
@@ -1280,6 +1314,165 @@ function backupSettings() {
       <p class="small muted">${T('También puedes abrir el archivo desde WhatsApp o el correo y elegir Entreno.', 'You can also open the file from WhatsApp or email and choose Entreno.')}</p></div></button></div>`;
 }
 
+// ---------- Cardio ----------
+// Cada serie se compone de los mismos tramos (por ejemplo 2 min corriendo y 1 min caminando); la app los cronometra en orden.
+const cardioTotal = c => c.rounds * c.steps.reduce((n, x) => n + x.sec, 0);
+const cardioPlan = c => `${plural(c.rounds, T('serie', 'set'), T('series', 'sets'))}: ${c.steps.map(x => `${x.name} ${clock(x.sec)}`).join(' + ')}`;
+function runPhases(r) {
+  const out = [];
+  for (let i = 0; i < r.rounds; i++) r.steps.forEach(x => out.push({ name: x.name, sec: x.sec, round: i }));
+  return out;
+}
+// Dónde va el cardio: tramo actual, segundos que le faltan y si ya terminó.
+function runAt(r, now = Date.now()) {
+  const ph = runPhases(r), t = (r.paused || now) - r.start, total = ph.reduce((n, x) => n + x.sec * 1000, 0);
+  let acc = 0;
+  for (let i = 0; i < ph.length; i++) {
+    const end = acc + ph[i].sec * 1000;
+    if (t < end) return { ph, i, phase: ph[i], leftMs: end - t, left: Math.ceil((end - t) / 1000), frac: (t - acc) / (ph[i].sec * 1000), totalLeft: Math.ceil((total - t) / 1000), elapsed: t, done: false };
+    acc = end;
+  }
+  return { ph, i: ph.length, phase: null, leftMs: 0, left: 0, frac: 1, totalLeft: 0, elapsed: total, done: true };
+}
+const roundText = (p, r) => T(`Serie ${p.round + 1} de ${r.rounds}`, `Set ${p.round + 1} of ${r.rounds}`);
+// En Android, cada cambio de tramo se programa con el sistema para que suene con la pantalla apagada.
+function syncCardio() {
+  if (!native || !native.startCardio) return;
+  const r = state.run;
+  if (!r || r.paused) { native.cancelCardio(); return; }
+  const a = runAt(r);
+  if (a.done) { native.cancelCardio(); return; }
+  let end = Date.now() + a.leftMs;
+  const ends = [], titles = [], texts = [];
+  a.ph.slice(a.i).forEach((p, j) => {
+    if (j) end += p.sec * 1000;
+    ends.push(Math.round(end));
+    titles.push(p.name.replace(/\n/g, ' '));
+    texts.push(`${roundText(p, r)} · ${r.name}`.replace(/\n/g, ' '));
+  });
+  native.startCardio(ends.join(','), titles.join('\n'), texts.join('\n'), state.sound, state.vibrate);
+}
+function cardioTick() {
+  const r = state.run;
+  if (!r) return;
+  const a = runAt(r);
+  if (a.done) { finishRun(true); return; }
+  if (a.i > r.beeped) { r.beeped = a.i; save(); webBeep(); }
+  if (ui.tab !== 'cardio') return;
+  if (a.i !== ui.runShown) { if (!sheet.open) draw(); return; }
+  const time = $('#ctime');
+  if (time) {
+    time.textContent = clock(a.left);
+    $('#cbar').style.width = `${a.frac * 100}%`;
+    $('#ctotal').textContent = clock(a.totalLeft);
+  }
+}
+// Guarda en el historial lo que se hizo (si duró al menos 10 segundos) y cierra el cardio.
+function finishRun(complete) {
+  const r = state.run;
+  if (!r) return;
+  const a = runAt(r), per = r.steps.length;
+  const entry = { name: r.name, rounds: complete ? r.rounds : Math.floor(a.i / per), total: r.rounds, sec: Math.round(a.elapsed / 1000), plan: cardioPlan(r) };
+  const k = keyOf(new Date(r.start));
+  if (entry.sec >= 10) (state.cardioLog[k] = state.cardioLog[k] || []).push(entry);
+  state.run = null;
+  ui.cardioDone = entry.sec >= 10 ? { ...entry, complete } : null;
+  save();
+  if (native && native.cancelCardio && !complete) native.cancelCardio();
+  if (complete) webBeep();
+  ui.runShown = null;
+  draw();
+}
+function cardioCard(k) {
+  const list = state.cardioLog[k];
+  if (!list) return '';
+  return `<section class="card pad"><h2>Cardio</h2><ul class="list">${list.map(x => `<li><h2>${esc(x.name)}</h2>
+    <p class="small muted num">${x.rounds === x.total ? T(`${plural(x.total, 'serie', 'series')} completas`, `All ${plural(x.total, 'set', 'sets')} done`)
+      : T(`${x.rounds} de ${plural(x.total, 'serie', 'series')}`, `${x.rounds} of ${plural(x.total, 'set', 'sets')}`)} · ${clock(x.sec)}</p>
+    <p class="small muted">${esc(x.plan)}</p></li>`).join('')}</ul></section>`;
+}
+function viewCardio() {
+  if (state.run) return viewRun(state.run);
+  let h = `<header class="head"><h1>Cardio</h1></header>`;
+  const d = ui.cardioDone;
+  if (d) h += `<div class="card pad complete"><h2>${d.complete ? T('¡Cardio terminado!', 'Cardio done!') : T('Cardio guardado', 'Cardio saved')}</h2>
+    <p class="muted small num">${esc(d.name)} · ${T(`${d.rounds} de ${plural(d.total, 'serie', 'series')}`, `${d.rounds} of ${plural(d.total, 'set', 'sets')}`)} · ${clock(d.sec)}</p>
+    <button class="btn full" style="margin-top:12px" data-a="cardioDoneOk">${T('Listo', 'Done')}</button></div>`;
+  if (!state.cardio.length) h += `<div class="card pad"><h2>${T('Cardio con tiempo', 'Timed cardio')}</h2><p class="muted" style="margin-top:6px">${T(
+    'Arma una rutina con series y lo que haces en cada una, por ejemplo 3 series de 2 min corriendo y 1 min caminando. Al tocar Iniciar, la app cronometra todo, suena en cada cambio y pasa sola a lo que sigue.',
+    'Build a routine with sets and what you do in each, for example 3 sets of 2 min running and 1 min walking. Tap Start and the app times everything, beeps at each change and moves on by itself.')}</p></div>`;
+  h += state.cardio.map(c => `<section class="card pad"><div class="row" style="align-items:flex-start"><div class="grow"><h2>${esc(c.name)}</h2>
+    <p class="small muted">${esc(cardioPlan(c))}</p><p class="small muted num">${T('Total', 'Total')}: ${clock(cardioTotal(c))}</p></div>
+    <button class="link" data-a="cardioEdit" data-id="${esc(c.id)}">${T('Editar', 'Edit')}</button></div>
+    <button class="btn main full" style="margin-top:12px" data-a="cardioStart" data-id="${esc(c.id)}">${T('Iniciar', 'Start')}</button></section>`).join('');
+  h += `<button class="btn full" data-a="cardioEdit">+ ${T('Nueva rutina de cardio', 'New cardio routine')}</button>`;
+  const hist = Object.keys(state.cardioLog).sort().reverse().flatMap(k => state.cardioLog[k].slice().reverse().map(x => ({ k, ...x }))).slice(0, 10);
+  if (hist.length) h += `<h2 class="title">${T('Historial', 'History')}</h2><div class="card pad" style="padding-block:6px"><ul class="list">${hist.map(x =>
+    `<li><button class="row hist" data-a="summary" data-k="${x.k}"><span class="grow"><b>${esc(x.name)}</b><span class="small muted"> · ${shortDate(x.k)}</span></span>
+    <span class="small muted num">${x.rounds}/${x.total} · ${clock(x.sec)}</span></button></li>`).join('')}</ul></div>`;
+  return h;
+}
+function viewRun(r) {
+  const a = runAt(r);
+  ui.runShown = a.i;
+  if (a.done) return '';
+  const p = a.phase, next = a.ph[a.i + 1];
+  const nextText = next ? `${T('Sigue', 'Next')}: ${esc(next.name)} ${clock(next.sec)}${next.round !== p.round ? ` · ${roundText(next, r).toLowerCase()}` : ''}`
+    : T('Es el último tramo', 'This is the last part');
+  return `<header class="head"><p class="muted">${esc(r.name)}</p><h1>${roundText(p, r)}</h1>
+    <div class="rounds" aria-hidden="true">${Array.from({ length: r.rounds }, (_, i) => `<i class="${i < p.round ? 'on' : i === p.round ? 'now' : ''}"></i>`).join('')}</div></header>
+    <section class="card pad runcard ${r.paused ? 'paused' : ''}"><p class="phase">${esc(p.name)}${r.paused ? ` <span class="small muted">${T('en pausa', 'paused')}</span>` : ''}</p>
+    <div id="ctime" class="big num" role="timer">${clock(a.left)}</div><div class="bar"><i id="cbar" style="width:${a.frac * 100}%"></i></div>
+    <p class="muted" style="margin-top:12px">${nextText}</p>
+    <p class="small muted num">${T('Falta en total', 'Total left')}: <span id="ctotal">${clock(a.totalLeft)}</span></p></section>
+    <div class="grid2" style="margin-bottom:14px"><button class="btn ${r.paused ? 'main' : ''}" data-a="cardioPause">${r.paused ? T('Seguir', 'Resume') : T('Pausar', 'Pause')}</button>
+    <button class="btn" data-a="cardioSkip">${T('Saltar', 'Skip')}</button></div>
+    <button class="btn full danger" data-a="cardioStop">${T('Terminar', 'End')}</button>
+    ${native ? '' : `<p class="small muted" style="margin-top:14px">${T('Deja la app abierta: la pantalla no se apaga mientras corre el cardio.', 'Keep the app open: the screen stays on while cardio runs.')}</p>`}`;
+}
+function stepRow(x) {
+  const m = Math.floor(x.sec / 60), sec = x.sec % 60;
+  return `<div class="steprow"><input name="sname" maxlength="40" placeholder="${T('Por ejemplo: correr', 'For example: run')}" value="${esc(x.name)}" aria-label="${T('Ejercicio', 'Exercise')}">
+    <input name="smin" inputmode="numeric" pattern="[0-9]*" maxlength="2" autocomplete="off" value="${m}" aria-label="${T('Minutos', 'Minutes')}">
+    <input name="ssec" inputmode="numeric" pattern="[0-9]*" maxlength="2" autocomplete="off" value="${String(sec).padStart(2, '0')}" aria-label="${T('Segundos', 'Seconds')}">
+    <button type="button" class="icon" data-a="cardioDelStep" aria-label="${T('Quitar', 'Remove')}">×</button></div>`;
+}
+function cardioSheet(id) {
+  const c = state.cardio.find(x => x.id === id) || { name: '', rounds: 3, steps: [{ name: '', sec: 120 }, { name: '', sec: 60 }] };
+  openSheet(`<form data-form="cardio" data-id="${esc(id || '')}" novalidate><h2>${id ? T('Editar cardio', 'Edit cardio') : T('Nueva rutina de cardio', 'New cardio routine')}</h2>
+    <label><span class="lab">${T('Nombre', 'Name')}</span><input name="name" maxlength="60" placeholder="${T('Por ejemplo: intervalos', 'For example: intervals')}" value="${esc(c.name)}"></label>
+    <label><span class="lab">${T('Series', 'Sets')}</span><input name="rounds" inputmode="numeric" pattern="[0-9]*" maxlength="2" autocomplete="off" value="${c.rounds}"></label>
+    <div><span class="lab">${T('Cada serie', 'Each set')}</span><div class="steprow head small muted" aria-hidden="true"><span>${T('Ejercicio', 'Exercise')}</span><span>Min</span><span>${T('Seg', 'Sec')}</span><span></span></div>
+    <div id="steps">${c.steps.map(stepRow).join('')}</div>
+    <button type="button" class="link" data-a="cardioAddStep">+ ${T('Agregar ejercicio', 'Add exercise')}</button></div>
+    <p id="cprev" class="small muted"></p>
+    <div class="actions"><button type="button" class="btn" data-a="close">${T('Cancelar', 'Cancel')}</button><button class="btn main">${T('Guardar', 'Save')}</button></div>
+    ${id ? `<button type="button" class="link danger" data-a="cardioDel" data-id="${esc(id)}">${T('Borrar rutina', 'Delete routine')}</button>` : ''}</form>`);
+  cardioPreview();
+}
+// Lee el formulario de cardio; devuelve la rutina o el problema que tiene.
+function cardioFrom(f) {
+  const rows = [...f.querySelectorAll('.steprow:not(.head)')];
+  const steps = rows.map(row => ({ name: row.querySelector('[name=sname]').value.trim(), sec: +row.querySelector('[name=smin]').value * 60 + +row.querySelector('[name=ssec]').value }));
+  const rounds = +f.elements.rounds.value;
+  const problem = !f.elements.name.value.trim() ? T('Escribe el nombre de la rutina.', 'Enter the routine name.')
+    : !rounds || rounds > CARDIO_ROUNDS ? T(`Las series van de 1 a ${CARDIO_ROUNDS}.`, `Sets go from 1 to ${CARDIO_ROUNDS}.`)
+    : steps.some(x => !x.name) ? T('Escribe el nombre de cada ejercicio.', 'Enter a name for each exercise.')
+    : rows.some(row => +row.querySelector('[name=ssec]').value > 59) ? T('Los segundos van de 0 a 59.', 'Seconds go from 0 to 59.')
+    : steps.some(x => x.sec < 5) ? T('Cada ejercicio debe durar al menos 5 segundos.', 'Each exercise must last at least 5 seconds.') : '';
+  return { problem, c: { name: f.elements.name.value.trim().slice(0, 60), rounds, steps } };
+}
+function cardioPreview() {
+  const f = sheet.querySelector('form[data-form=cardio]'), p = $('#cprev');
+  if (!f || !p) return;
+  const { problem, c } = cardioFrom(f);
+  p.classList.remove('error');
+  p.textContent = !problem || (c.rounds && c.steps.every(x => x.sec >= 5)) && c.rounds <= CARDIO_ROUNDS
+    ? `${T('Total', 'Total')}: ${clock(cardioTotal(c))}` : '';
+  const add = f.querySelector('[data-a=cardioAddStep]');
+  if (add) add.hidden = f.querySelectorAll('#steps .steprow').length >= CARDIO_STEPS;
+}
+
 // ---------- Ventanas ----------
 let toastTimer;
 function toast(text) {
@@ -1442,6 +1635,51 @@ const actions = {
     toast(state.useRir ? T('Se volverá a preguntar el RIR', 'RIR will be asked again') : T('Ya no se preguntará el RIR', 'RIR won’t be asked anymore'));
   },
 
+  cardioEdit(d) { cardioSheet(d.id); },
+  cardioAddStep() {
+    const box = $('#steps');
+    if (box && box.children.length < CARDIO_STEPS) { box.insertAdjacentHTML('beforeend', stepRow({ name: '', sec: 60 })); box.lastElementChild.querySelector('input').focus(); }
+    cardioPreview();
+  },
+  cardioDelStep(d, el) {
+    const box = $('#steps');
+    if (box && box.children.length > 1) el.closest('.steprow').remove();
+    cardioPreview();
+  },
+  cardioDel(d) {
+    const c = state.cardio.find(x => x.id === d.id);
+    if (!c) return;
+    ask(T(`¿Borrar «${esc(c.name)}»?`, `Delete “${esc(c.name)}”?`), T('Lo que ya hiciste se queda en el historial.', 'What you already did stays in the history.'), T('Borrar', 'Delete'), () => {
+      state.cardio = state.cardio.filter(x => x.id !== d.id); save();
+    });
+  },
+  cardioStart(d) {
+    const c = state.cardio.find(x => x.id === d.id);
+    if (!c || state.run) return;
+    state.run = { name: c.name, rounds: c.rounds, steps: c.steps.map(x => ({ ...x })), start: Date.now(), paused: null, beeped: 0 };
+    ui.cardioDone = null; save(); syncCardio(); draw();
+    if (native) native.askNotifications();
+  },
+  cardioPause() {
+    const r = state.run;
+    if (!r) return;
+    if (r.paused) { r.start += Date.now() - r.paused; r.paused = null; } else r.paused = Date.now();
+    save(); syncCardio(); draw();
+  },
+  cardioSkip() {
+    const r = state.run;
+    if (!r) return;
+    const a = runAt(r);
+    if (a.done) return finishRun(true);
+    r.start -= a.leftMs; // Adelanta el reloj hasta el final del tramo actual.
+    r.beeped = a.i + 1;
+    if (runAt(r).done) return finishRun(true);
+    save(); syncCardio(); draw();
+  },
+  cardioStop() {
+    ask(T('¿Terminar el cardio?', 'End cardio?'), T('Se guarda lo que llevas en el historial.', 'What you’ve done so far is saved to the history.'), T('Terminar', 'End'), () => finishRun(false));
+  },
+  cardioDoneOk() { ui.cardioDone = null; draw(); },
   restManual() {
     const e = entries(today()).find(x => x.sets.includes(null));
     startRest(e ? setOf(e) : T('Siguiente serie', 'Next set'));
@@ -1469,7 +1707,7 @@ const actions = {
   backCal() { ui.tab = ui.from; ui.date = null; draw(); },
   summary(d) { ui.sum = d.k; ui.tab = 'resumen'; draw(); },
   sumMove(d) {
-    const dates = sessionDates(), k = dates[dates.indexOf(sumDate()) + +d.n];
+    const dates = sumDates(), k = dates[dates.indexOf(sumDate()) + +d.n];
     if (k) { ui.sum = k; draw(); }
   },
 
@@ -1591,15 +1829,22 @@ document.addEventListener('change', ev => {
 // Series y repeticiones solo aceptan números; el peso, números con un decimal.
 sheet.addEventListener('input', ev => {
   const el = ev.target;
-  if (['sets', 'reps', 'max', 'n'].includes(el.name)) el.value = el.value.replace(/\D/g, '');
+  if (['sets', 'reps', 'max', 'n', 'rounds', 'smin', 'ssec'].includes(el.name)) el.value = el.value.replace(/\D/g, '');
   if (el.name === 'weight' && el.closest('form:not([data-form])')) el.value = el.value.replace(/[^\d.,]/g, '').replace(/([.,]\d*)[.,].*/, '$1');
-  preview();
+  preview(); cardioPreview();
 });
 sheet.addEventListener('change', preview);
 sheet.addEventListener('cancel', ev => { if (!state.onboarded) ev.preventDefault(); });
 sheet.addEventListener('submit', ev => {
   ev.preventDefault();
   const f = ev.target, val = n => f.elements[n].value.trim();
+  if (f.dataset.form === 'cardio') {
+    const { problem, c } = cardioFrom(f);
+    if (problem) { $('#cprev').textContent = problem; $('#cprev').classList.add('error'); return; }
+    const old = state.cardio.find(x => x.id === f.dataset.id);
+    if (old) Object.assign(old, c); else state.cardio.push({ id: newId(), ...c });
+    save(); sheet.close(); draw(); return;
+  }
   if (f.dataset.form === 'rir') {
     const n = +val('n');
     if (!val('n') || n < 5 || n > 30) { $('#rerr').textContent = T('Escribe un número del 5 al 30.', 'Enter a number from 5 to 30.'); return; }
@@ -1690,6 +1935,7 @@ window.onBack = () => {
 let lastDay = today();
 window.onAppResume = () => {
   // Solo redibuja si cambió el día, para no perder lo que se esté escribiendo.
+  cardioTick();
   if (today() !== lastDay) { lastDay = today(); draw(); } else drawRest();
 };
 window.onPdf = json => {
@@ -1731,7 +1977,7 @@ if (native && native.setLanguage) native.setLanguage(LANG);
 draw();
 if (blockedSave) toast(T('No se pudieron leer los datos guardados. Restaura un respaldo en Ajustes.', 'Saved data couldn’t be read. Restore a backup in Settings.'));
 else if (!state.onboarded) welcome();
-setInterval(drawRest, 250);
+setInterval(() => { cardioTick(); drawRest(); }, 250);
 if (!native) {
   loadWebPhotos();
   // Pide al navegador que no borre los datos si le falta espacio.
