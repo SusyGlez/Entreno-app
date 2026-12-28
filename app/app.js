@@ -966,7 +966,8 @@ const BODY = ['hombro posterior', 'hombro post', 'hombros', 'hombro', 'femorales
   'piernas', 'pierna', 'isquiotibiales', 'dorsales', 'dorsal', 'brazos', 'brazo', 'aductores', 'abductores'];
 const REPS_TOKEN = '(?:\\d{1,2}\\s*x\\s*)?\\d{1,3}(?:\\s*(?:a|-|–)\\s*\\d{1,3})?';
 const ROW = new RegExp(`^(.*?)\\s+(\\d{1,2})\\s+(${REPS_TOKEN}(?:\\s+${REPS_TOKEN})*)\\s*$`, 'i');
-const REST = /(?<![\d:])(?:\d{1,2}:\d{2}|\d)\s*min(?:utos)?\b|\b\d{2,3}\s*seg(?:undos)?\b/gi;
+// Sin (?<!...): Safari anterior a iOS 16.4 no lo entiende y la app entera no abre.
+const REST = /(^|[^\d:])(?:\d{1,2}:\d{2}|\d)\s*min(?:utos)?\b|\b\d{2,3}\s*seg(?:undos)?\b/gi;
 const HEADER = /D[ií]a\s+Parte del cuerpo\s+Ejercicio\s+Series(?:\s*\/\s*min)?\s+Repeticiones(?:\s+Descanso)?/gi;
 
 function stripBody(name) {
@@ -995,7 +996,7 @@ function parseRoutineTable(text) {
   if (!parts.length) return null;
   const blocks = [];
   parts.forEach((part, n) => {
-    const rows = part.split(REST).map(x => x.trim());
+    const rows = part.replace(REST, (m, before) => (before || '') + '\n').split('\n').map(x => x.trim());
     rows.pop(); // Lo que queda después del último descanso (por ejemplo "Cardio 20 a 30 min").
     const block = { name: '', ex: [] };
     rows.forEach((row, i) => {
@@ -1136,7 +1137,8 @@ function viewDoc() {
     <button data-a="docMode" data-n="pdf" aria-pressed="${mode === 'pdf'}">${T('PDF original', 'Original PDF')}</button></div>`;
   if (mode === 'texto') h += diet ? dietHtml(d, diet) : `<article class="card pad doctext">${textHtml(d)}</article>`;
   else if (hasFile) h += Array.from({ length: d.pages }, (_, i) => `<img class="page" data-doc="${d.id}" data-page="${i}" alt="${T(`Página ${i + 1} de ${d.pages}`, `Page ${i + 1} of ${d.pages}`)}">`).join('');
-  if (!hasText && hasFile) h += `<p class="small muted">${T('No se pudo leer el texto de este PDF (puede ser una foto o un escaneo), pero puedes verlo completo.', 'The text of this PDF couldn’t be read (it may be a photo or a scan), but you can view it in full.')}</p>`;
+  if (!hasText && hasFile && !d.textRead) h += `<p class="small muted">${T('Este celular no pudo leer el texto del PDF, pero puedes verlo completo. Actualiza Android y las actualizaciones del sistema de Google Play en los Ajustes del celular. Después elimina este documento y vuelve a importarlo.', 'This phone couldn’t read the text of the PDF, but you can view it in full. Update Android and the Google Play system update in the phone’s Settings. Then delete this document and import it again.')}</p>`;
+  else if (!hasText && hasFile) h += `<p class="small muted">${T('No se pudo leer el texto de este PDF (puede ser una foto o un escaneo), pero puedes verlo completo.', 'The text of this PDF couldn’t be read (it may be a photo or a scan), but you can view it in full.')}</p>`;
   if (!hasFile) h += `<p class="small muted">${T('El PDF original no está en este celular. Vuelve a importarlo si quieres verlo como imagen.', 'The original PDF isn’t on this phone. Import it again if you want to see it as an image.')}</p>`;
   return h + `<div class="actions"><button class="btn" data-a="editDoc" data-id="${d.id}">${T('Editar', 'Edit')}</button>
     <button class="btn danger" data-a="delDoc" data-id="${d.id}">${T('Eliminar', 'Delete')}</button></div>`;
