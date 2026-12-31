@@ -616,13 +616,20 @@ function loadWebPhotos() {
     Object.assign(photoCache, all); draw();
   }).catch(() => {});
 }
+// Web: abre el selector de archivos. El campo se queda en la página hasta elegir otro: si nada lo
+// conserva, Safari lo descarta mientras se elige y nunca avisa qué archivo fue.
+let picker = null;
+function pickFile(accept, fn) {
+  if (picker) picker.remove();
+  const input = picker = document.createElement('input');
+  input.type = 'file'; input.accept = accept; input.hidden = true;
+  input.onchange = () => { const f = input.files[0]; if (f) fn(f); };
+  document.body.append(input);
+  input.click();
+}
 // Web: reduce la imagen con un canvas antes de guardarla.
 function browserPhoto(id) {
-  const input = document.createElement('input');
-  input.type = 'file'; input.accept = 'image/*';
-  input.onchange = () => {
-    const file = input.files[0];
-    if (!file) return;
+  pickFile('image/*', file => {
     const img = new Image();
     img.onload = () => {
       const sc = Math.min(1, 1024 / Math.max(img.width, img.height)), c = document.createElement('canvas');
@@ -634,8 +641,7 @@ function browserPhoto(id) {
       URL.revokeObjectURL(img.src);
     };
     img.src = URL.createObjectURL(file);
-  };
-  input.click();
+  });
 }
 
 // La máquina se guarda en la rutina (para las próximas semanas) y en el registro de ese día.
@@ -1292,10 +1298,7 @@ async function webShare() {
   downloadBackup(); return true;
 }
 function webImport() {
-  const input = document.createElement('input');
-  input.type = 'file'; input.accept = '.json,application/json';
-  input.onchange = () => { const f = input.files[0]; if (f) f.text().then(window.onImport); };
-  input.click();
+  pickFile('.json,application/json', f => f.text().then(window.onImport));
 }
 // Web: lee el texto del PDF con pdf.js, dentro del celular. Se carga solo al importar.
 const PDFJS = './pdfjs-6.5.438/';
@@ -1316,19 +1319,14 @@ async function readWebPdf(file) {
   } finally { task.destroy(); }
 }
 function webPdf() {
-  const input = document.createElement('input');
-  input.type = 'file'; input.accept = '.pdf,application/pdf';
-  input.onchange = () => {
-    const f = input.files[0];
-    if (!f) return;
+  pickFile('.pdf,application/pdf', f => {
     toast(T('Leyendo PDF…', 'Reading PDF…'));
     readWebPdf(f).then(m => window.onPdf(JSON.stringify(m)), e => {
       // Sin conexión la primera vez no se puede bajar el lector.
       if (!navigator.onLine && !(e && e.name === 'PasswordException')) toast(T('Conéctate a internet para importar tu primer PDF.', 'Connect to the internet to import your first PDF.'));
       else window.onPdfError();
     });
-  };
-  input.click();
+  });
 }
 function backupSettings() {
   const auto = backup.on
