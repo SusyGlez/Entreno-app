@@ -1106,10 +1106,11 @@ function dietCard() {
 }
 
 function viewDocs() {
-  if (!native) return `<p class="muted">${T('Leer PDF por ahora solo está en la app de Android.', 'Reading PDFs is only in the Android app for now.')}</p>`;
   const docs = [...state.docs].sort((a, b) => b.added - a.added);
-  return `<p class="muted" style="margin-bottom:14px">${T('Importa la dieta o los ejercicios que te manda tu nutriólogo. También puedes abrir el PDF desde WhatsApp y elegir Compartir › Entreno.',
-    'Import the diet or exercises your nutritionist sends you. You can also open the PDF from WhatsApp and choose Share › Entreno.')}</p>
+  return `<p class="muted" style="margin-bottom:14px">${native ? T('Importa la dieta o los ejercicios que te manda tu nutriólogo. También puedes abrir el PDF desde WhatsApp y elegir Compartir › Entreno.',
+    'Import the diet or exercises your nutritionist sends you. You can also open the PDF from WhatsApp and choose Share › Entreno.')
+    : T('Importa la dieta o los ejercicios que te manda tu nutriólogo. Si te llegó por WhatsApp, primero guárdalo en Archivos.',
+    'Import the diet or exercises your nutritionist sends you. If you got it by WhatsApp, save it to Files first.')}</p>
     <button class="btn main full" data-a="pickPdf" style="margin-bottom:14px">${T('Importar PDF', 'Import PDF')}</button>
     ${docs.length ? `<div class="card">${docs.map(d => `<button class="item" data-a="openDoc" data-id="${d.id}"><div class="grow">
       <h2>${esc(d.name)}</h2><p class="small muted">${KINDS[d.kind]} · ${plural(d.pages, T('página', 'page'), T('páginas', 'pages'))}${d.added ? ` · ${shortDate(keyOf(new Date(d.added)))}` : ''}</p></div>
@@ -1139,7 +1140,8 @@ function viewDoc() {
   else if (hasFile) h += Array.from({ length: d.pages }, (_, i) => `<img class="page" data-doc="${d.id}" data-page="${i}" alt="${T(`Página ${i + 1} de ${d.pages}`, `Page ${i + 1} of ${d.pages}`)}">`).join('');
   if (!hasText && hasFile && !d.textRead) h += `<p class="small muted">${T('Este celular no pudo leer el texto del PDF, pero puedes verlo completo. Actualiza Android y las actualizaciones del sistema de Google Play en los Ajustes del celular. Después elimina este documento y vuelve a importarlo.', 'This phone couldn’t read the text of the PDF, but you can view it in full. Update Android and the Google Play system update in the phone’s Settings. Then delete this document and import it again.')}</p>`;
   else if (!hasText && hasFile) h += `<p class="small muted">${T('No se pudo leer el texto de este PDF (puede ser una foto o un escaneo), pero puedes verlo completo.', 'The text of this PDF couldn’t be read (it may be a photo or a scan), but you can view it in full.')}</p>`;
-  if (!hasFile) h += `<p class="small muted">${T('El PDF original no está en este celular. Vuelve a importarlo si quieres verlo como imagen.', 'The original PDF isn’t on this phone. Import it again if you want to see it as an image.')}</p>`;
+  if (!native && !hasText) h += `<p class="small muted">${T('Este PDF no tiene texto que se pueda leer: puede ser una foto o un escaneo. Agrega los ejercicios a mano en Plan › Rutina.', 'This PDF has no readable text: it may be a photo or a scan. Add the exercises by hand in Plan › Routine.')}</p>`;
+  if (native && !hasFile) h += `<p class="small muted">${T('El PDF original no está en este celular. Vuelve a importarlo si quieres verlo como imagen.', 'The original PDF isn’t on this phone. Import it again if you want to see it as an image.')}</p>`;
   return h + `<div class="actions"><button class="btn" data-a="editDoc" data-id="${d.id}">${T('Editar', 'Edit')}</button>
     <button class="btn danger" data-a="delDoc" data-id="${d.id}">${T('Eliminar', 'Delete')}</button></div>`;
 }
@@ -1293,6 +1295,39 @@ function webImport() {
   const input = document.createElement('input');
   input.type = 'file'; input.accept = '.json,application/json';
   input.onchange = () => { const f = input.files[0]; if (f) f.text().then(window.onImport); };
+  input.click();
+}
+// Web: lee el texto del PDF con pdf.js, dentro del celular. Se carga solo al importar.
+const PDFJS = './pdfjs-6.5.438/';
+async function readWebPdf(file) {
+  if (file.size > 40 * 1024 * 1024) throw new Error('muy grande');
+  const lib = await import(PDFJS + 'pdf.min.mjs');
+  lib.GlobalWorkerOptions.workerSrc = new URL(PDFJS + 'pdf.worker.min.mjs', location.href).href;
+  const task = lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+  try {
+    const pdf = await task.promise, text = [];
+    if (pdf.numPages > 200) throw new Error('muchas páginas');
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      text.push((await page.getTextContent()).items.map(x => (x.str || '') + (x.hasEOL ? '\n' : '')).join(''));
+      page.cleanup();
+    }
+    return { id: `d${Date.now()}`, name: file.name.replace(/\.pdf$/i, ''), pages: pdf.numPages, text, textRead: true };
+  } finally { task.destroy(); }
+}
+function webPdf() {
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = '.pdf,application/pdf';
+  input.onchange = () => {
+    const f = input.files[0];
+    if (!f) return;
+    toast(T('Leyendo PDF…', 'Reading PDF…'));
+    readWebPdf(f).then(m => window.onPdf(JSON.stringify(m)), e => {
+      // Sin conexión la primera vez no se puede bajar el lector.
+      if (!navigator.onLine && !(e && e.name === 'PasswordException')) toast(T('Conéctate a internet para importar tu primer PDF.', 'Connect to the internet to import your first PDF.'));
+      else window.onPdfError();
+    });
+  };
   input.click();
 }
 function backupSettings() {
@@ -1716,7 +1751,7 @@ const actions = {
   editDay(d) { ui.tab = 'rutina'; ui.editDay = +d.i; draw(); },
   backPlan() { ui.editDay = null; draw(); },
   planSeg(d) { ui.planSeg = d.n; draw(); },
-  pickPdf() { native.pickPdf(); },
+  pickPdf() { if (native) native.pickPdf(); else webPdf(); },
   openDoc(d) { ui.tab = 'rutina'; ui.editDay = null; ui.planSeg = 'docs'; ui.doc = d.id; ui.docMode = null; draw(); },
   closeDoc() { ui.doc = null; draw(); },
   docMode(d) { ui.docMode = d.n; draw(); },
