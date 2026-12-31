@@ -18,7 +18,7 @@ Funciona sin Internet: todos los datos se quedan en el celular. Está en **espa�
 2. Toca **Compartir** (el cuadro con la flecha) → **Agregar a pantalla de inicio**.
 3. Abre Entreno desde el ícono nuevo. Funciona sin conexión y tus datos se quedan en tu iPhone.
 
-En la versión web el descanso suena solo con la app abierta (la pantalla no se apaga durante el descanso), y leer PDF por ahora solo está en Android.
+En la versión web el descanso suena solo con la app abierta (la pantalla no se apaga durante el descanso). Los PDF se leen dentro del iPhone; solo se guarda su texto, no el archivo original.
 
 ## Qué hace
 
